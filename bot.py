@@ -191,19 +191,18 @@ def run_precision_scan():
     currency_table = sorted(currency_table, key=lambda x: (x["SwpNet"], x["MomNet"]), reverse=True)
 
     # Individual timeframes show Sweep (-7..+7); SwpNet & MomNet show totals side by side
-    # Compact single-line table for narrow mobile Telegram bubbles
     currency_report = (
         "📊 *8-CURRENCY SCOREBOARD*\n"
-        "`Cur|30m|1h|4h|1d|Swp|Mom`\n"
-        "`------------------------`\n"
+        "`Cur|30m| 1h| 4h| 1d|Swp|Mom`\n"
+        "`---------------------------`\n"
     )
     for item in currency_table:
         currency_report += (
             f"`{item['Currency']:<3}|"
             f"{item['30m']:>3}|"
-            f"{item['1h']:>2}|"
-            f"{item['4h']:>2}|"
-            f"{item['1d']:>2}|"
+            f"{item['1h']:>3}|"
+            f"{item['4h']:>3}|"
+            f"{item['1d']:>3}|"
             f"{item['SwpNet']:>+3}|"
             f"{item['MomNet']:>+3}`\n"
         )
