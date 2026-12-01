@@ -9,8 +9,6 @@ TWELVEDATA_API_KEY = os.environ.get("TWELVEDATA_API_KEY")
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
 
-td = TDClient(apikey=TWELVEDATA_API_KEY)
-
 CURRENCIES = ["USD", "EUR", "GBP", "JPY", "AUD", "NZD", "CAD", "CHF"]
 ALL_PAIRS = [
     "EUR/USD", "GBP/USD", "AUD/USD", "NZD/USD", "USD/CAD", "USD/JPY", "USD/CHF",
@@ -20,6 +18,10 @@ ALL_PAIRS = [
     "NZD/JPY", "NZD/CAD", "NZD/CHF",
     "CAD/JPY", "CAD/CHF", "CHF/JPY"
 ]
+
+TIMEFRAMES = {"30m": "30min", "1h": "1h", "4h": "4h", "1d": "1day"}
+BATCH_SIZE = 7
+BATCH_DELAY_SECONDS = 61.0
 
 
 def get_pht_now():
@@ -47,7 +49,10 @@ def send_telegram_message(message):
         print(f"Telegram status: {res.status_code}")
         if res.status_code != 200:
             print(f"Markdown send failed ({res.status_code}): {res.text}")
-            fallback_payload = {"chat_id": TELEGRAM_CHAT_ID, "text": message}
+            fallback_payload = {
+                "chat_id": TELEGRAM_CHAT_ID,
+                "text": message
+            }
             res_fb = requests.post(url, data=fallback_payload, timeout=15)
             print(f"Fallback status: {res_fb.status_code} | {res_fb.text}")
     except Exception as e:
@@ -91,31 +96,33 @@ def chunk_list(items, size):
         yield items[i:i + size]
 
 
-def fetch_all_scores():
-    timeframes = {"30m": "30min", "1h": "1h", "4h": "4h", "1d": "1day"}
+def fetch_all_scores(td_client):
     pair_scores = {pair: {"30m": 0, "1h": 0, "4h": 0, "1d": 0} for pair in ALL_PAIRS}
-    batches = list(chunk_list(ALL_PAIRS, 7))  # 7 symbols = 7 credits per call (under 8/min free limit)
+    batches = list(chunk_list(ALL_PAIRS, BATCH_SIZE))
+    tf_items = list(TIMEFRAMES.items())
 
-    for tf_key, tf_val in timeframes.items():
-        for idx, batch in enumerate(batches):
+    for tf_idx, (tf_key, tf_val) in enumerate(tf_items):
+        for batch_idx, batch in enumerate(batches):
+            print(f"Fetching [{tf_key}] batch {batch_idx + 1}/{len(batches)}: {batch}")
             try:
-                ts = td.time_series(symbol=batch, interval=tf_val, outputsize=4)
+                ts = td_client.time_series(symbol=batch, interval=tf_val, outputsize=4)
                 df_all = ts.as_pandas()
 
-                if isinstance(df_all.index, pd.MultiIndex):
-                    top_symbols = set(df_all.index.get_level_values(0))
-                    for pair in batch:
-                        if pair in top_symbols:
-                            sub_df = df_all.xs(pair, level=0)
-                            pair_scores[pair][tf_key] = get_enhanced_candle_score(sub_df, tf_key)
-                elif len(batch) == 1 and df_all is not None and not df_all.empty:
-                    pair_scores[batch[0]][tf_key] = get_enhanced_candle_score(df_all, tf_key)
+                if df_all is not None and not df_all.empty:
+                    if isinstance(df_all.index, pd.MultiIndex):
+                        top_symbols = set(df_all.index.get_level_values(0))
+                        for pair in batch:
+                            if pair in top_symbols:
+                                sub_df = df_all.xs(pair, level=0)
+                                pair_scores[pair][tf_key] = get_enhanced_candle_score(sub_df, tf_key)
+                    elif len(batch) == 1:
+                        pair_scores[batch[0]][tf_key] = get_enhanced_candle_score(df_all, tf_key)
             except Exception as e:
                 print(f"Error fetching batch {batch} [{tf_key}]: {e}")
 
-            is_last_call = (tf_key == "1d" and idx == len(batches) - 1)
+            is_last_call = (tf_idx == len(tf_items) - 1 and batch_idx == len(batches) - 1)
             if not is_last_call:
-                time.sleep(61.0)
+                time.sleep(BATCH_DELAY_SECONDS)
 
     return pair_scores
 
@@ -130,16 +137,21 @@ def get_market_session(utc_hour):
 
 
 def run_precision_scan():
-    pht_now = get_pht_now()
-    if is_forex_weekend(pht_now):
-        print(f"Skipping scan on {pht_now.strftime('%A')} ({pht_now}) — Forex market closed.")
+    start_mono = time.monotonic()
+    pht_start = get_pht_now()
+
+    if is_forex_weekend(pht_start):
+        print(f"Skipping scan on {pht_start.strftime('%A')} ({pht_start:%Y-%m-%d %H:%M:%S} PHT) — Forex market closed.")
         return
 
     if not TWELVEDATA_API_KEY:
         print("Missing TWELVEDATA_API_KEY environment variable.")
         return
 
-    pair_scores = fetch_all_scores()
+    print(f"Starting scan at {pht_start.strftime('%Y-%m-%d %H:%M:%S')} PHT...")
+    td = TDClient(apikey=TWELVEDATA_API_KEY)
+    pair_scores = fetch_all_scores(td)
+
     mom_scores = {c: {"30m": 0, "1h": 0, "4h": 0, "1d": 0} for c in CURRENCIES}
     sweep_scores = {c: {"30m": 0, "1h": 0, "4h": 0, "1d": 0} for c in CURRENCIES}
 
@@ -241,16 +253,19 @@ def run_precision_scan():
     )
 
     utc_now = datetime.datetime.now(datetime.timezone.utc)
+    pht_report_time = get_pht_now()
+    elapsed_sec = time.monotonic() - start_mono
 
     full_message = (
         f"🤖 *28-PAIR PRECISION TRADING ENGINE*\n"
-        f"🕒 _Scan Time: {pht_now.strftime('%Y-%m-%d %H:%M:%S')} PHT_\n"
+        f"🕒 _Scan Completed: {pht_report_time.strftime('%Y-%m-%d %H:%M:%S')} PHT_\n"
         f"🌍 _Market State: {get_market_session(utc_now.hour)}_\n\n"
         f"{conf_rep}\n\n{intra_rep}\n\n{macro_rep}\n\n"
         f"{currency_report}\n"
         f"⚠️ _Use 1H/4H/1D for bias; wait for S/R pullbacks before entry._"
     )
     send_telegram_message(full_message)
+    print(f"Scan finished in {elapsed_sec:.1f}s.")
 
 
 if __name__ == "__main__":
