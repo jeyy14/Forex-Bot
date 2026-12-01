@@ -2,8 +2,11 @@ name: Forex Bot Precision Scan
 
 on:
   schedule:
-    - cron: '0 0,3,7,9,12 * * 1-5'
-    - cron: '30 13,15 * * 1-5'
+    - cron: '0 0 * * 1-5'
+    - cron: '45 11 * * 1-5'
+    - cron: '42 2,7,13 * * 1-5'
+    - cron: '45 5 * * 1-5'
+    - cron: '12 10 * * 1-5'
   workflow_dispatch:
 
 jobs:
